@@ -1,0 +1,137 @@
+---
+- hosts: localhost
+  gather_facts: false
+  vars:
+    # update these
+    runner_name: ''
+    ansible_ssh_password: ''  # ask for this
+    repo_http_url: ''  # like https://github.com/ansible-collections/vmware.vmware
+    repo_token: ''  # get this from the repo self hosted runner setup page
+
+    # do not update these
+    vcenter_datacenter: Eco-Datacenter
+    runner_version: '2.329.0'
+
+  tasks:
+    - name: Deploy vm
+      vmware.vmware.deploy_content_library_ovf:
+        datacenter: "{{ vcenter_datacenter }}"
+        datastore: "eco-iscsi-ds2"
+        cluster: Eco-Cluster
+        library_item_name: rhel9-ovf
+        library_name: ansible_ci_test_resources
+        vm_name: eco-ansible-github-runner-{{ runner_name }}
+        folder: EcoAnsible
+      register: _deploy
+
+    - name: Configure vm
+      vmware.vmware.vm:
+        moid: "{{ _deploy.vm.moid }}"
+        cpu:
+          cores: 3
+        memory:
+          size_mb: 8192
+        network_adapters:
+          - network: vm_traffic
+            connect_at_power_on: true
+            adapter_type: vmxnet3
+        disks:
+          - size: 80gb
+            device_node: SCSI(0:0)
+        scsi_controllers:
+          - bus_number: 0
+            controller_type: paravirtual
+
+    - name: Power on vm
+      vmware.vmware.vm_powerstate:
+        moid: "{{ _deploy.vm.moid }}"
+        state: powered-on
+        datacenter: "{{ vcenter_datacenter }}"
+
+    - name: Wait for vm to be ready
+      vmware.vmware.guest_info:
+        moid: "{{ _deploy.vm.moid }}"
+      register: _guest_info
+      until: _guest_info.guests[0].ipv4 is defined
+      retries: 30
+      delay: 2
+
+    - name: Add host
+      ansible.builtin.add_host:
+        name: "{{ _guest_info.guests[0].ipv4 }}"
+        ansible_host: "{{ _guest_info.guests[0].ipv4 }}"
+        ansible_user: root
+        ansible_ssh_password: "{{ ansible_ssh_password }}"
+        runner_name: "{{ runner_name }}"
+        runner_version: "{{ runner_version }}"
+        repo_http_url: "{{ repo_http_url }}"
+        repo_token: "{{ repo_token }}"
+        groups:
+          - runners
+
+    - name: Add host keys to known_hosts
+      ansible.builtin.known_hosts:
+        name: "{{ _guest_info.guests[0].ipv4 }}"
+        key: "{{ lookup('pipe', 'ssh-keyscan ' + _guest_info.guests[0].ipv4) }}"
+        state: present
+
+
+- name: Configure runner
+  hosts: runners
+  tasks:
+    - name: Create runner user
+      ansible.builtin.user:
+        name: githubrunner
+        state: present
+        shell: /bin/bash
+        home: /home/githubrunner
+
+    - name: Create runner directory
+      ansible.builtin.file:
+        path: /home/githubrunner/{{ runner_name }}
+        state: directory
+        mode: 0700
+        owner: githubrunner
+        group: githubrunner
+
+    - name: Edit sudoers
+      ansible.builtin.lineinfile:
+        path: /etc/sudoers
+        line: "githubrunner ALL=(ALL) NOPASSWD:/usr/bin/dnf"
+        state: present
+
+    - name: Download runner
+      ansible.builtin.unarchive:
+        src: "https://github.com/actions/runner/releases/download/v{{ runner_version }}/actions-runner-linux-x64-{{ runner_version }}.tar.gz"
+        dest: /home/githubrunner/{{ runner_name }}
+        owner: githubrunner
+        group: githubrunner
+        creates: run.sh
+
+    # - name: Register rhel
+      # community.general.redhat_subscription:
+      #   state: present
+      #   username: joe_user
+      #   password: somepass
+      #   auto_attach: true
+
+    # - name: Install packages
+    #   ansible.builtin.dnf:
+    #     name: git, python3, python3-pip, python3-venv, podman, podman-docker
+    #     state: present
+
+    # - name: Configure runner
+    #   ansible.builtin.shell: |
+    #     ./config.sh --url {{ collection_http_url }} --token {{ collection_token }}
+    #   become: true
+    #   become_user: githubrunner
+    #   become_method: su
+    #   args:
+    #     chdir: /home/githubrunner/{{ runner_name }}
+
+    # - name: Install runner as a service
+    #   ansible.builtin.shell: |
+    #     ./svc.sh install githubrunner
+    #   args:
+    #     chdir: /home/githubrunner/{{ runner_name }}
+

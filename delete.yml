@@ -1,0 +1,14 @@
+---
+- hosts: localhost
+  gather_facts: false
+  vars:
+    # update these
+    runner_name: "1"
+
+  tasks:
+    - name: Delete vm
+      vmware.vmware.vm:
+        name: "eco-ansible-github-runner-{{ runner_name }}"
+        state: absent
+        datacenter: "{{ vcenter_datacenter }}"
+        folder: EcoAnsible
